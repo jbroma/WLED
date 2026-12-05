@@ -319,6 +319,10 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId = 0)
     strip.setTransition(0);
     strip.setBrightness(bri, true);
 
+    // Flush any pending mode/geometry reset before painting individual pixels so
+    // resetIfRequired() on the next frame does not wipe the frozen buffer to black.
+    seg.resetIfRequired();
+
     // freeze and init to black
     if (!seg.freeze) {
       seg.freeze = true;

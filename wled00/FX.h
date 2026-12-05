@@ -540,7 +540,6 @@ class Segment {
     inline void     setPixelColorXYRaw(unsigned x, unsigned y, uint32_t c) const  { auto XY = [](unsigned X, unsigned Y){ return X + Y*Segment::vWidth(); }; pixels[XY(x,y)] = c; }
     inline uint32_t getPixelColorXYRaw(unsigned x, unsigned y) const              { auto XY = [](unsigned X, unsigned Y){ return X + Y*Segment::vWidth(); }; return pixels[XY(x,y)]; };
   #endif
-    void resetIfRequired();         // sets all SEGENV variables to 0 and clears data buffer
     void loadPalette(CRGBPalette16 &tgt, uint8_t pal);
 
     // transition functions
@@ -561,6 +560,7 @@ class Segment {
 
   public:
 
+    void resetIfRequired();         // sets all SEGENV variables to 0 and clears data buffer
     Segment(uint16_t sStart=0, uint16_t sStop=30, uint16_t sStartY = 0, uint16_t sStopY = 1)
     : colors{BLACK,BLACK,BLACK} // set colors to black, will be updated to orange if segment is created as "auto segment" or from UI
     , start(sStart)
