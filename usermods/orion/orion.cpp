@@ -142,6 +142,197 @@ static void mode_orion_aurora(void) {
 }
 static const char _data_FX_MODE_ORION_AURORA[] PROGMEM = "Orion Aurora@!,Waves,Level,Width,Floor,Dither;,Floor colour;!;;sx=150,ix=46,c1=40,c2=96,c3=5,o1=0,pal=50";
 
+/*
+ * Continuous rising 3-octave 2D Perlin hearth with a shared whole-hearth breath.
+ * Uses the same 16-bit linear light + temporal dithering approach as Orion Aurora:
+ * run with master brightness 255 and set output brightness via the Level (c1) slider.
+ * Enable Coals (o1) on a lower cabinet segment to sample the deeper coal bed slice
+ * from the same phase-locked rising noise field.
+ */
+namespace orion_fire {
+
+static const uint8_t kPerm[256] = {
+  105, 129, 131,  59, 224, 209,  32, 186,  63,   4, 189,  82,  11,   7, 104,  95,
+   10, 126, 205, 139, 100, 246, 181, 123,  33, 116, 146, 191,  69, 133, 156,   9,
+  231, 157,  80,   0, 221, 216, 111, 211, 252,  90,  98, 172, 151, 194, 161,  37,
+  132, 142, 250,  48, 255,  29,  13, 178, 243, 241, 125, 106,  62,  74, 198, 226,
+  195, 160,  26, 233,  87, 223,  57,   3,  47,  76, 173, 212, 149, 242,  27, 208,
+   66, 210,   6, 235,  85, 150, 164, 143,  44,  36, 141, 183, 168, 253, 204,  75,
+   70,  25, 206,  60,  34, 203, 244,  43, 240, 187,  72, 153, 219,  78, 109,  50,
+   81, 148, 162, 230, 155, 134, 158, 248,  31,  40, 122, 115, 102, 182, 227, 199,
+   52, 213,  64, 185, 220,  23, 222, 176, 225,  14, 192,  89,  15,  17,  96,  86,
+  165, 207,  20, 152, 114, 140,  51,  45,  35, 117,  30, 229, 196, 188, 147, 179,
+  175,  21, 193, 135, 239,  79, 130, 127,  42, 121, 145, 167, 184, 228,  38, 215,
+   71,  46, 214,   8,  39, 144,  67,   2,  92, 180,  94,   5,  88,  24, 136,  55,
+  118,   1, 107, 171, 190, 218,  19, 217,  58,  97, 238, 101,  68, 170, 251, 174,
+  159, 166,  28, 237,  77, 249, 110,  16,  53, 108, 103, 202, 163,  61,  83, 201,
+  120, 254,  93, 137, 197, 113,  22,  41,  49,  65,  18, 112,  84, 245, 200, 177,
+  124,  73, 234,  56, 154,  54, 128, 169,  12, 119,  91, 236, 138, 247, 232,  99,
+};
+
+static const float kGrad[16][2] = {
+  { 1.000000f,  0.000000f}, { 0.923880f,  0.382683f}, { 0.707107f,  0.707107f}, { 0.382683f,  0.923880f},
+  { 0.000000f,  1.000000f}, {-0.382683f,  0.923880f}, {-0.707107f,  0.707107f}, {-0.923880f,  0.382683f},
+  {-1.000000f,  0.000000f}, {-0.923880f, -0.382683f}, {-0.707107f, -0.707107f}, {-0.382683f, -0.923880f},
+  { 0.000000f, -1.000000f}, { 0.382683f, -0.923880f}, { 0.707107f, -0.707107f}, { 0.923880f, -0.382683f},
+};
+
+struct Stop { float pos, r, g; };
+
+// Calibrated linear SK6812 ramps: warm ember-orange troughs, zero yellow peaks (G/R <= 0.13).
+static const Stop kHearthRamp[5] = {
+  {0.00f, 0.220f, 0.010f},
+  {0.25f, 0.380f, 0.024f},
+  {0.50f, 0.600f, 0.048f},
+  {0.75f, 0.830f, 0.082f},
+  {1.00f, 1.000f, 0.122f},
+};
+
+static const Stop kCoalRamp[4] = {
+  {0.00f, 0.200f, 0.008f},
+  {0.35f, 0.420f, 0.022f},
+  {0.70f, 0.680f, 0.046f},
+  {1.00f, 0.880f, 0.078f},
+};
+
+static inline float clamp01(float v) {
+  return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+static inline float wrap256(double v) {
+  return (float)(v - floor(v * (1.0 / 256.0)) * 256.0);
+}
+
+static float perlin2d(float x, float y) {
+  const float fx = floorf(x);
+  const float fy = floorf(y);
+  const float xf = x - fx;
+  const float yf = y - fy;
+  const uint8_t xi = (uint8_t)((int)fx & 255);
+  const uint8_t yi = (uint8_t)((int)fy & 255);
+  const uint8_t xi1 = (uint8_t)(xi + 1);
+  const uint8_t yi1 = (uint8_t)(yi + 1);
+
+  const float u = xf * xf * xf * (xf * (xf * 6.0f - 15.0f) + 10.0f);
+  const float v = yf * yf * yf * (yf * (yf * 6.0f - 15.0f) + 10.0f);
+
+  const uint8_t aa = kPerm[(uint8_t)(kPerm[xi]  + yi)]  & 15;
+  const uint8_t ba = kPerm[(uint8_t)(kPerm[xi1] + yi)]  & 15;
+  const uint8_t ab = kPerm[(uint8_t)(kPerm[xi]  + yi1)] & 15;
+  const uint8_t bb = kPerm[(uint8_t)(kPerm[xi1] + yi1)] & 15;
+
+  const float x1 = (kGrad[aa][0] * xf + kGrad[aa][1] * yf) * (1.0f - u)
+                 + (kGrad[ba][0] * (xf - 1.0f) + kGrad[ba][1] * yf) * u;
+  const float x2 = (kGrad[ab][0] * xf + kGrad[ab][1] * (yf - 1.0f)) * (1.0f - u)
+                 + (kGrad[bb][0] * (xf - 1.0f) + kGrad[bb][1] * (yf - 1.0f)) * u;
+  return x1 * (1.0f - v) + x2 * v;
+}
+
+static void sampleRamp(const Stop* ramp, int count, float h, float& r, float& g) {
+  h = clamp01(h);
+  for (int i = 0; i < count - 1; i++) {
+    if (h <= ramp[i + 1].pos) {
+      const float t = (h - ramp[i].pos) / (ramp[i + 1].pos - ramp[i].pos);
+      r = ramp[i].r + (ramp[i + 1].r - ramp[i].r) * t;
+      g = ramp[i].g + (ramp[i + 1].g - ramp[i].g) * t;
+      return;
+    }
+  }
+  r = ramp[count - 1].r;
+  g = ramp[count - 1].g;
+}
+
+static inline uint8_t linearToGamma(uint8_t lin) {
+  if (!gammaCorrectCol) return lin;
+  uint8_t x = gamma8inv(lin);
+  while (x < 255 && gamma8(x) < lin) x++;
+  if (x > 0 && (int)lin - (int)gamma8(x - 1) < (int)gamma8(x) - (int)lin) x--;
+  return x;
+}
+
+static uint32_t lastNow = 0;
+static bool timeInit = false;
+static double fireTime = 0.0;
+
+}  // namespace orion_fire
+
+static void mode_orion_fireplace(void) {
+  using namespace orion_fire;
+  if (!timeInit) {
+    lastNow = strip.now;
+    timeInit = true;
+  } else if (strip.now != lastNow) {
+    uint32_t dtMs = strip.now - lastNow;
+    if (dtMs > 200) dtMs = 200;
+    lastNow = strip.now;
+    fireTime += (double)dtMs * 0.001 * ((double)SEGMENT.speed / 128.0);
+  }
+
+  const double t = fireTime;
+  const bool coals = SEGMENT.check1;
+  const float yOff = coals ? 0.0f : 0.55f;
+  const float motion = (float)SEGMENT.intensity / 255.0f;
+  const float scale = (float)SEGMENT.custom1 / 255.0f;
+  const float swing = (0.50f + 0.65f * motion) * 2.35f;
+
+  // Frame-level coordinates wrapped mod 256 (Perlin's exact period) so float precision never degrades.
+  const float sway = 0.14f * perlin2d(wrap256(t * 0.16), 7.3f);
+  const float y1 = wrap256((double)yOff * 0.65 - t * 0.42);
+  const float y2 = wrap256((double)yOff * 1.15 - t * 1.05 + 47.3);
+  const float y3 = wrap256((double)yOff * 1.80 - t * 2.35 + 93.7);
+
+  const float globalBreath =
+      0.55f * perlin2d(wrap256(t * 0.28), 31.7f)
+    + 0.30f * perlin2d(wrap256(t * 0.95 + 17.3), 153.1f)
+    + 0.15f * perlin2d(wrap256(t * 2.40 + 41.9), 211.9f);
+
+  const uint32_t len = SEGLEN;
+  const uint32_t start = SEGMENT.start;
+  const uint32_t frame = SEGENV.call;
+  const float invSpan = len > 1 ? 1.0f / (float)(len - 1) : 0.0f;
+
+  for (uint32_t i = 0; i < len; i++) {
+    const float xNorm = len > 1 ? (float)i * invSpan : 0.5f;
+    const float o1 = perlin2d((xNorm + sway * 0.6f) * 2.8f, y1);
+    const float o2 = perlin2d((xNorm + sway) * 6.2f + 11.4f, y2);
+    const float o3 = perlin2d((xNorm + sway * 1.3f) * 12.5f + 29.1f, y3);
+
+    const float combined = 0.24f * globalBreath + 0.40f * o1 + 0.25f * o2 + 0.11f * o3;
+    float h = clamp01(0.48f + combined * swing);
+
+    float rf, gf;
+    if (coals) {
+      const float coalEnv = 0.80f + 0.20f * (4.0f * xNorm * (1.0f - xNorm));
+      h = clamp01(0.24f + 0.72f * h) * coalEnv;
+      sampleRamp(kCoalRamp, 4, h, rf, gf);
+    } else {
+      const float d = fabsf(xNorm - 0.5f) * 2.0f;
+      const float u = 1.0f - d * d;
+      const float env = 0.76f + 0.24f * u * u;
+      h = clamp01(h * env + 0.08f * (env - 0.76f));
+      sampleRamp(kHearthRamp, 5, h, rf, gf);
+    }
+
+    const uint32_t base = (start + i) * 97u + frame * 181u;
+    const float chans[2] = {rf, gf};
+    uint8_t out[2] = {0, 0};
+    for (int ch = 0; ch < 2; ch++) {
+      const float val = chans[ch] * scale * 255.0f;
+      uint8_t lin = 0;
+      if (val >= 0.45f) {
+        int lo = (int)val;
+        const float frac = val - (float)lo;
+        const float thresh = (float)((base + (uint32_t)(ch * 53)) & 0xFFu) * (1.0f / 256.0f);
+        if (frac > thresh && lo < 255) lo++;
+        lin = lo > 255 ? 255 : (uint8_t)lo;
+      }
+      out[ch] = linearToGamma(lin);
+    }
+    SEGMENT.setPixelColor(i, RGBW32(out[0], out[1], 0, 0));
+  }
+}
+static const char _data_FX_MODE_ORION_FIREPLACE[] PROGMEM = "Orion Fireplace@Speed,Motion,Level,,,Coals;;;;sx=128,ix=140,c1=199,o1=0";
+
 // The patched AudioReactive keeps its last few raw frames in a ring (um_data slots 8-11): bands,
 // a cycle count and the millis() each cycle finished. Reading from the ring, a loop that stalled
 // still gets every frame, stamped with when the FFT made it rather than when the loop got to it.
@@ -525,6 +716,7 @@ class OrionUsermod : public Usermod {
   void setup() override {
     strip.addEffect(255, &mode_orion_aurora, _data_FX_MODE_ORION_AURORA);
     strip.addEffect(255, &mode_orion_party, _data_FX_MODE_ORION_PARTY);
+    strip.addEffect(255, &mode_orion_fireplace, _data_FX_MODE_ORION_FIREPLACE);
     loadRoom();
   }
 
