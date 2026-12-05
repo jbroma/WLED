@@ -181,6 +181,8 @@ int main(int argc, char** argv) {
   uint16_t seq = 0;
   uint32_t sent = 0, failed = 0, ticks = 0;
   const double delaySec = delayMs * 0.001;
+  orion_music::MotionClock motionClock;
+  motionClock.init();
 
   while (true) {
     usleep(16000);  // ~62 Hz tick
@@ -294,7 +296,7 @@ int main(int argc, char** argv) {
       orion_music::Packet pkt = {};
       pkt.magic[0] = 'O';
       pkt.magic[1] = 'M';
-      pkt.magic[2] = 1;
+      pkt.magic[2] = 2;
       pkt.flags = 3;  // playing + fromHub
       pkt.seq = ++seq;
       pkt.seed = (uint16_t)((uint32_t)seq * 2654435761u >> 16);
@@ -330,6 +332,9 @@ int main(int argc, char** argv) {
           }
         }
       }
+
+      motionClock.step(dt, true, pkt.bands);
+      motionClock.pack(pkt);
 
       for (const sockaddr_in& a : to) {
         if (sendto(sock, &pkt, sizeof(pkt), 0, (const sockaddr*)&a, sizeof(a)) == (ssize_t)sizeof(pkt)) sent++;

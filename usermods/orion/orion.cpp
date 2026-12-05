@@ -563,12 +563,21 @@ static void mode_orion_music(void) {
   }
   const float prismSway = 0.32f * sinf(tSway * 0.27f);
 
-  // Kinetic Arcs frame constants
-  const float effDir = musicState.orbitVel >= 0.0f ? 1.0f : -1.0f;
-  const float invHeadA = 1.0f / (0.55f + 0.30f * visBass);
-  const float invTailA = 1.0f / (1.65f + 1.10f * visBass);
-  const float invHeadB = 1.0f / (0.60f + 0.25f * visMid);
-  const float invTailB = 1.0f / (1.75f + 1.15f * visMid);
+  // Kinetic Arcs frame constants: smooth signed direction (-1..+1) eliminates reversal teleport
+  const float dirBlend = fmaxf(-1.0f, fminf(1.0f, musicState.orbitVel * (1.0f / 0.045f)));
+  const float headA = 0.55f + 0.30f * visBass;
+  const float tailA = 1.65f + 1.10f * visBass;
+  const float headB = 0.60f + 0.25f * visMid;
+  const float tailB = 1.75f + 1.15f * visMid;
+  const float symA = 0.5f * (headA + tailA);
+  const float symB = 0.5f * (headB + tailB);
+  const float posScaleA = 1.0f / (symA + (headA - symA) * dirBlend);
+  const float negScaleA = 1.0f / (symA + (tailA - symA) * dirBlend);
+  const float posScaleB = 1.0f / (symB + (headB - symB) * dirBlend);
+  const float negScaleB = 1.0f / (symB + (tailB - symB) * dirBlend);
+  const float tipScaleA = 1.5f / headA;
+  const float tipScaleB = 1.5f / headB;
+  const float tipVis = fabsf(dirBlend);
   const float gainA = playing ? (0.18f + 0.86f * visBass * react) : 0.38f;
   const float gainB = playing ? (0.12f + 0.90f * visMid * react) : 0.30f;
   const float tipGain = playing ? (0.04f + 0.78f * visAir * react) : 0.08f;
@@ -661,22 +670,22 @@ static void mode_orion_music(void) {
             + pal.pearl * (barA * barB * tipGain * 0.65f);
       } else {
         const float perTurn = fmaxf(5.0f, 6.283185f * sqrtf(rx * rx + ry * ry));
-        const float phase = role == orion::Role::Edge ? (-0.07f * effDir) : (role == orion::Role::Band ? 0.04f * effDir : 0.0f);
+        const float phase = role == orion::Role::Edge ? (-0.07f * dirBlend) : (role == orion::Role::Band ? 0.04f * dirBlend : 0.0f);
         const float posA = musicState.orbitPos + phase;
         const float posB = posA + 0.5f;
 
-        auto evalArc = [&](float pos, float invH, float invT, float& tipOut) -> float {
+        auto evalArc = [&](float pos, float pScale, float nScale, float tipS, float& tipOut) -> float {
           float dt = led.a - pos;
           dt -= floorf(dt + 0.5f);
-          const float dm = dt * effDir * perTurn;
-          const float x = dm >= 0.0f ? (dm * invH) : (dm * invT);
-          const float dtTip = (dm - 0.10f) * (invH * 1.5f);
-          tipOut = fastGauss(dtTip * dtTip);
+          const float dm = dt * perTurn;
+          const float x = dm >= 0.0f ? (dm * pScale) : (dm * nScale);
+          const float dtTip = (dm - 0.10f * dirBlend) * tipS;
+          tipOut = fastGauss(dtTip * dtTip) * tipVis;
           return fastGauss(x * x);
         };
         float tipA = 0.0f, tipB = 0.0f;
-        const float bodyA = evalArc(posA, invHeadA, invTailA, tipA);
-        const float bodyB = evalArc(posB, invHeadB, invTailB, tipB);
+        const float bodyA = evalArc(posA, posScaleA, negScaleA, tipScaleA, tipA);
+        const float bodyB = evalArc(posB, posScaleB, negScaleB, tipScaleB, tipB);
         col = pal.bg * bgScale
             + pal.c1 * (bodyA * gainA)
             + pal.c2 * (bodyB * gainB)
