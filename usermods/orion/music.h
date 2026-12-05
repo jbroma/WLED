@@ -60,7 +60,9 @@ struct Palette {
   Rgbw pearl;  // luminous accent sheen (leading tip / ridge shimmer / sparkle drop)
 };
 
-static const Palette kPalettes[7] = {
+constexpr int kNumPalettes = 15;
+
+static const Palette kPalettes[kNumPalettes] = {
     // 1. Prism Sunset: midnight indigo + full ruby/amber/rose/violet/sapphire/aqua spectrum
     {{0.006f, 0.012f, 0.055f, 0.0f},
      {0.940f, 0.068f, 0.010f, 0.0f},
@@ -103,6 +105,54 @@ static const Palette kPalettes[7] = {
      {0.008f, 0.300f, 0.560f, 0.0f},
      {0.420f, 0.025f, 0.780f, 0.0f},
      {0.140f, 0.310f, 0.440f, 0.060f}},
+    // 8. Emerald Forest: deep pine + lush emerald + jade-teal + sunlit gold + warm ivory
+    {{0.002f, 0.022f, 0.008f, 0.0f},
+     {0.008f, 0.285f, 0.045f, 0.0f},
+     {0.012f, 0.310f, 0.165f, 0.0f},
+     {0.760f, 0.235f, 0.006f, 0.0f},
+     {0.620f, 0.250f, 0.045f, 0.075f}},
+    // 9. Deep Ocean: abyssal navy + marine sapphire + cerulean + electric aqua + seafoam ice
+    {{0.002f, 0.012f, 0.055f, 0.0f},
+     {0.006f, 0.045f, 0.920f, 0.0f},
+     {0.006f, 0.195f, 0.880f, 0.0f},
+     {0.008f, 0.340f, 0.560f, 0.0f},
+     {0.140f, 0.320f, 0.420f, 0.065f}},
+    // 10. Golden Hour: warm umber + molten copper + honey gold + amber cream + warm incandescent
+    {{0.028f, 0.008f, 0.001f, 0.004f},
+     {0.920f, 0.085f, 0.003f, 0.0f},
+     {0.940f, 0.215f, 0.003f, 0.0f},
+     {0.880f, 0.270f, 0.020f, 0.045f},
+     {0.680f, 0.240f, 0.040f, 0.140f}},
+    // 11. Arctic Glacier: midnight ice + glacier blue + frost cyan + mint ice + snow crystal
+    {{0.004f, 0.016f, 0.045f, 0.004f},
+     {0.025f, 0.145f, 0.840f, 0.0f},
+     {0.040f, 0.295f, 0.680f, 0.020f},
+     {0.180f, 0.315f, 0.460f, 0.080f},
+     {0.420f, 0.340f, 0.440f, 0.180f}},
+    // 12. Citrus Lime: jungle shadow + electric emerald-lime + mint-cyan + tangerine + sunlit gold
+    {{0.004f, 0.022f, 0.010f, 0.0f},
+     {0.180f, 0.335f, 0.008f, 0.0f},
+     {0.010f, 0.330f, 0.240f, 0.0f},
+     {0.940f, 0.145f, 0.004f, 0.0f},
+     {0.900f, 0.275f, 0.015f, 0.045f}},
+    // 13. Desert Canyon: dark sienna + burnt terracotta + warm ochre + oasis turquoise + sandstone
+    {{0.026f, 0.007f, 0.004f, 0.0f},
+     {0.920f, 0.055f, 0.006f, 0.0f},
+     {0.920f, 0.185f, 0.008f, 0.0f},
+     {0.010f, 0.295f, 0.380f, 0.0f},
+     {0.820f, 0.250f, 0.065f, 0.070f}},
+    // 14. Warm Candlelight: dark cocoa + hearth amber + soft honey + tungsten + pure warm white
+    {{0.024f, 0.006f, 0.001f, 0.004f},
+     {0.880f, 0.088f, 0.002f, 0.010f},
+     {0.820f, 0.175f, 0.006f, 0.055f},
+     {0.580f, 0.190f, 0.025f, 0.160f},
+     {0.420f, 0.180f, 0.040f, 0.280f}},
+    // 15. Crimson Gold: deep burgundy + bold ruby red + scarlet orange + liquid gold + champagne
+    {{0.036f, 0.002f, 0.002f, 0.0f},
+     {0.960f, 0.014f, 0.004f, 0.0f},
+     {0.960f, 0.082f, 0.004f, 0.0f},
+     {0.920f, 0.225f, 0.006f, 0.0f},
+     {0.880f, 0.265f, 0.055f, 0.085f}},
 };
 
 // Full 12-band stained-glass prism colors (used when palette == Prism Sunset)
@@ -434,11 +484,11 @@ inline Palette resolvePalette(uint8_t palSlider, double tMood, Rgbw custom0, Rgb
     };
     return p;
   }
-  if (palSlider >= 1 && palSlider <= 7) return kPalettes[palSlider - 1];
-  // Auto: smoothly crossfade across the 7 curated palettes (~75 s each)
-  const float tc = (float)fmod(tMood, 7.0);
-  const int i0 = ((int)tc) % 7;
-  const int i1 = (i0 + 1) % 7;
+  if (palSlider >= 1 && palSlider <= kNumPalettes) return kPalettes[palSlider - 1];
+  // Auto: smoothly crossfade across all curated palettes (~75 s each)
+  const float tc = (float)fmod(tMood, (double)kNumPalettes);
+  const int i0 = ((int)tc) % kNumPalettes;
+  const int i1 = (i0 + 1) % kNumPalettes;
   const float f = smoothstep(0.75f, 1.0f, tc - floorf(tc));
   const Palette& a = kPalettes[i0];
   const Palette& b = kPalettes[i1];
