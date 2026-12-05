@@ -309,7 +309,7 @@ struct State {
   }
 
   bool hubActive(uint32_t nowMs) {
-    if (fromHub && (uint32_t)(nowMs - lastHubMs) >= 1000u) fromHub = false;
+    if (fromHub && (int32_t)(nowMs - lastHubMs) >= 1000) fromHub = false;
     return fromHub;
   }
 
@@ -340,29 +340,39 @@ struct State {
       frameInit = true;
       return;
     }
-    if (nowMs == frameNow) return;
-    uint32_t dtMs = nowMs - frameNow;
+    int32_t dtMs = (int32_t)(nowMs - frameNow);
+    if (dtMs <= 0) return;
     if (dtMs > 120) dtMs = 120;
     frameNow = nowMs;
     const float dt = (float)dtMs * 0.001f;
 
-    // Expire stale packets after 700 ms so controllers relax into smooth idle drift.
-    if (hasPkt && (uint32_t)(nowMs - lastPktMs) > 700u) playing = false;
+    // Expire stale packets after 700 ms (signed diff avoids underflow if accept ran later).
+    if (hasPkt && (int32_t)(nowMs - lastPktMs) > 700) playing = false;
     hubActive(nowMs);
 
-    const float aUp = 1.0f - expf(-dt / 0.024f);
-    const float aDn = 1.0f - expf(-dt / 0.165f);
+    const float aUp = 1.0f - expf(-dt / 0.020f);
+    const float aDn = 1.0f - expf(-dt / 0.150f);
     for (int k = 0; k < kBands; k++) {
       const float tgt = playing ? targetBands[k] : 0.0f;
       visBands[k] += (tgt - visBands[k]) * (tgt > visBands[k] ? aUp : aDn);
     }
 
-    const float rawBass = 0.40f * visBands[0] + 0.40f * visBands[1] + 0.20f * visBands[2];
-    const float rawMid = 0.20f * visBands[4] + 0.30f * visBands[5] + 0.30f * visBands[6] + 0.20f * visBands[7];
-    const float rawAir = 0.30f * visBands[9] + 0.40f * visBands[10] + 0.30f * visBands[11];
-    visBass += (rawBass - visBass) * (1.0f - expf(-dt / (rawBass > visBass ? 0.026f : 0.17f)));
-    visMid += (rawMid - visMid) * (1.0f - expf(-dt / (rawMid > visMid ? 0.045f : 0.22f)));
-    visAir += (rawAir - visAir) * (1.0f - expf(-dt / (rawAir > visAir ? 0.032f : 0.16f)));
+    // Blend sub-band average with peak band so localized kicks, vocals, and hi-hats punch cleanly.
+    const float avgBass = 0.40f * visBands[0] + 0.40f * visBands[1] + 0.20f * visBands[2];
+    const float maxBass = fmaxf(visBands[0], fmaxf(visBands[1], visBands[2]));
+    const float rawBass = 0.45f * avgBass + 0.55f * maxBass;
+
+    const float avgMid = 0.20f * visBands[4] + 0.30f * visBands[5] + 0.30f * visBands[6] + 0.20f * visBands[7];
+    const float maxMid = fmaxf(fmaxf(visBands[4], visBands[5]), fmaxf(visBands[6], visBands[7]));
+    const float rawMid = 0.45f * avgMid + 0.55f * maxMid;
+
+    const float avgAir = 0.30f * visBands[9] + 0.40f * visBands[10] + 0.30f * visBands[11];
+    const float maxAir = fmaxf(visBands[9], fmaxf(visBands[10], visBands[11]));
+    const float rawAir = 0.45f * avgAir + 0.55f * maxAir;
+
+    visBass += (rawBass - visBass) * (1.0f - expf(-dt / (rawBass > visBass ? 0.022f : 0.155f)));
+    visMid += (rawMid - visMid) * (1.0f - expf(-dt / (rawMid > visMid ? 0.040f : 0.20f)));
+    visAir += (rawAir - visAir) * (1.0f - expf(-dt / (rawAir > visAir ? 0.028f : 0.15f)));
 
     const float spd = 0.35f + 1.30f * speedSlider;
     const float react = 0.35f + 0.65f * intensitySlider;

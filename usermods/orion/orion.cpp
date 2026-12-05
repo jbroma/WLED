@@ -512,16 +512,15 @@ static void mode_orion_music(void) {
   }
   const uint32_t t0 = micros();
   const Ms nowMs = millis();
+  const float speedSlider = (float)SEGMENT.speed * (1.0f / 255.0f);
+  const float intensitySlider = (float)SEGMENT.intensity * (1.0f / 255.0f);
   if (musicFrameFor != strip.now) {
     engine.renderUs.add(engine.frameUs);
     engine.frameUs = 0;
     musicFrameFor = strip.now;
+    musicState.stepFrame(nowMs, speedSlider, intensitySlider);
   }
   engine.renderedAt = nowMs;  // keeps followers joined to LVR1 for automatic mic fallback
-
-  const float speedSlider = (float)SEGMENT.speed * (1.0f / 255.0f);
-  const float intensitySlider = (float)SEGMENT.intensity * (1.0f / 255.0f);
-  musicState.stepFrame(strip.now, speedSlider, intensitySlider);
 
   if (engine.room.size() == 0) {
     SEGMENT.fill(BLACK);
@@ -570,16 +569,16 @@ static void mode_orion_music(void) {
   const float invTailA = 1.0f / (1.65f + 1.10f * visBass);
   const float invHeadB = 1.0f / (0.60f + 0.25f * visMid);
   const float invTailB = 1.0f / (1.75f + 1.15f * visMid);
-  const float gainA = playing ? (0.28f + 0.72f * visBass * react) : 0.38f;
-  const float gainB = playing ? (0.20f + 0.78f * visMid * react) : 0.30f;
-  const float tipGain = playing ? (0.05f + 0.68f * visAir * react) : 0.08f;
+  const float gainA = playing ? (0.18f + 0.86f * visBass * react) : 0.38f;
+  const float gainB = playing ? (0.12f + 0.90f * visMid * react) : 0.30f;
+  const float tipGain = playing ? (0.04f + 0.78f * visAir * react) : 0.08f;
 
   // Liquid Aurora frame constants (wrapped mod 256 so Perlin stays exact forever)
   const float tFlow = orion_fire::wrap256(musicState.tFlow);
-  const float warpAmp = 1.05f + (playing ? 0.75f * visBass * react : 0.15f);
-  const float aurBassG = playing ? (0.28f + 0.78f * visBass * react) : 0.42f;
-  const float aurMidG = playing ? (0.18f + 0.88f * visMid * react) : 0.28f;
-  const float aurAirG = playing ? (0.04f + 0.72f * visAir * react) : 0.08f;
+  const float warpAmp = 1.00f + (playing ? 0.90f * visBass * react : 0.15f);
+  const float aurBassG = playing ? (0.18f + 0.92f * visBass * react) : 0.42f;
+  const float aurMidG = playing ? (0.12f + 0.96f * visMid * react) : 0.28f;
+  const float aurAirG = playing ? (0.03f + 0.82f * visAir * react) : 0.08f;
 
   // Bioluminescent Ripples precomputed active table
   struct ActiveRip {
@@ -986,12 +985,15 @@ class OrionUsermod : public Usermod {
       out->print("],");
     }
     out->printf("\"stepUs\":{\"last\":%u,\"avg\":%.0f,\"max\":%u},\"renderUs\":{\"last\":%u,\"avg\":%.0f,\"max\":%u},"
-                "\"loopMaxMs\":%u,\"music\":{\"hub\":%s,\"playing\":%s,\"ageMs\":%d}}",
+                "\"loopMaxMs\":%u,\"music\":{\"hub\":%s,\"playing\":%s,\"ageMs\":%d,\"bass\":%d,\"mid\":%d,\"air\":%d}}",
                 engine.stepUs.last, engine.stepUs.avg, engine.stepUs.max, engine.renderUs.last,
                 engine.renderUs.avg, engine.renderUs.max, loopMax,
                 musicState.hubActive(now) ? "true" : "false",
                 musicState.playing ? "true" : "false",
-                musicState.hasPkt ? (int)(uint32_t)(now - musicState.lastPktMs) : -1);
+                musicState.hasPkt ? (int)(int32_t)(now - musicState.lastPktMs) : -1,
+                (int)(musicState.visBass * 100.0f + 0.5f),
+                (int)(musicState.visMid * 100.0f + 0.5f),
+                (int)(musicState.visAir * 100.0f + 0.5f));
     request->send(out);
     engine.stepUs.max = engine.renderUs.max = loopMax = 0;
   }
