@@ -5,6 +5,7 @@
 #include "core/player.h"
 #include "core/room.h"
 #include "core/wire.h"
+#include "music.h"
 
 // Metadata string format: https://kno.wled.ge/interfaces/json-api/#effect-metadata
 
@@ -499,6 +500,263 @@ static void mode_orion_party(void) {
 }
 static const char _data_FX_MODE_ORION_PARTY[] PROGMEM = "Orion Party@Speed,Intensity,Look,Palette,Floor;;;;sx=128,ix=204,c1=0,c2=0,c3=3";
 
+static orion_music::State musicState;
+static bool musicInited = false;
+static unsigned long musicFrameFor = 0;
+
+static void mode_orion_music(void) {
+  using namespace orion_music;
+  if (!musicInited) {
+    musicState.init();
+    musicInited = true;
+  }
+  const uint32_t t0 = micros();
+  const Ms nowMs = millis();
+  if (musicFrameFor != strip.now) {
+    engine.renderUs.add(engine.frameUs);
+    engine.frameUs = 0;
+    musicFrameFor = strip.now;
+  }
+  engine.renderedAt = nowMs;  // keeps followers joined to LVR1 for automatic mic fallback
+
+  const float speedSlider = (float)SEGMENT.speed * (1.0f / 255.0f);
+  const float intensitySlider = (float)SEGMENT.intensity * (1.0f / 255.0f);
+  musicState.stepFrame(strip.now, speedSlider, intensitySlider);
+
+  if (engine.room.size() == 0) {
+    SEGMENT.fill(BLACK);
+    return;
+  }
+
+  auto segLin = [](uint32_t c) -> Rgbw {
+    return {
+        (float)gamma8(R(c)) * (1.0f / 255.0f),
+        (float)gamma8(G(c)) * (1.0f / 255.0f),
+        (float)gamma8(B(c)) * (1.0f / 255.0f),
+        (float)gamma8(W(c)) * (1.0f / 255.0f),
+    };
+  };
+
+  const uint8_t effect = SEGMENT.custom1 & 3;
+  const uint8_t palId = SEGMENT.custom2;
+  const float baseGlow = 0.04f + 0.16f * ((float)SEGMENT.custom3 * (1.0f / 31.0f));
+  const float react = 0.35f + 0.65f * intensitySlider;
+  const Palette pal = resolvePalette(palId, musicState.tMood, segLin(SEGCOLOR(0)), segLin(SEGCOLOR(1)), segLin(SEGCOLOR(2)));
+
+  const bool playing = musicState.playing;
+  const float visBass = musicState.visBass;
+  const float visMid = musicState.visMid;
+  const float visAir = musicState.visAir;
+
+  // Per-effect precomputed frame values (zero redundant work in the LED loop)
+  Rgbw prismCols[kBands];
+  float activeBands[kBands];
+  const float tSway = (float)fmod(musicState.tSway, 4096.0);
+  if (effect == 0) {
+    buildPrism12(palId, pal, prismCols);
+    for (int k = 0; k < kBands; k++) {
+      if (playing) {
+        activeBands[k] = musicState.visBands[k] * react;
+      } else {
+        activeBands[k] = 0.22f + 0.14f * sinf((float)k * 0.65f - tSway * 0.55f);
+      }
+    }
+  }
+  const float prismSway = 0.32f * sinf(tSway * 0.27f);
+
+  // Kinetic Arcs frame constants
+  const float effDir = musicState.orbitVel >= 0.0f ? 1.0f : -1.0f;
+  const float invHeadA = 1.0f / (0.55f + 0.30f * visBass);
+  const float invTailA = 1.0f / (1.65f + 1.10f * visBass);
+  const float invHeadB = 1.0f / (0.60f + 0.25f * visMid);
+  const float invTailB = 1.0f / (1.75f + 1.15f * visMid);
+  const float gainA = playing ? (0.28f + 0.72f * visBass * react) : 0.38f;
+  const float gainB = playing ? (0.20f + 0.78f * visMid * react) : 0.30f;
+  const float tipGain = playing ? (0.05f + 0.68f * visAir * react) : 0.08f;
+
+  // Liquid Aurora frame constants (wrapped mod 256 so Perlin stays exact forever)
+  const float tFlow = orion_fire::wrap256(musicState.tFlow);
+  const float warpAmp = 1.05f + (playing ? 0.75f * visBass * react : 0.15f);
+  const float aurBassG = playing ? (0.28f + 0.78f * visBass * react) : 0.42f;
+  const float aurMidG = playing ? (0.18f + 0.88f * visMid * react) : 0.28f;
+  const float aurAirG = playing ? (0.04f + 0.72f * visAir * react) : 0.08f;
+
+  // Bioluminescent Ripples precomputed active table
+  struct ActiveRip {
+    float x, y, rad, invW, maxDist2, gain, ringMix;
+    Rgbw col;
+  } activeRips[kMaxRipples];
+  int activeCount = 0;
+  if (effect == 3) {
+    for (int i = 0; i < kMaxRipples; i++) {
+      const Ripple& r = musicState.ripples[i];
+      if (!r.alive) continue;
+      const float u = r.age / r.life;
+      const float rise = r.age < 0.09f ? r.age * (1.0f / 0.09f) : 1.0f;
+      const float fade = (1.0f - u) * sqrtf(1.0f - u);
+      const float rad = r.r0 + r.speed * (1.0f - (1.0f - u) * sqrtf(1.0f - u)) * r.life * 0.65f;
+      const float w = r.width * (1.0f + 0.45f * u);
+      const float maxD = rad + 2.6f * w;
+      Rgbw c = r.colorRole == 0 ? pal.c1 : (r.colorRole == 1 ? pal.c2 : (r.colorRole == 2 ? pal.c3 : pal.pearl));
+      activeRips[activeCount++] = {r.x, r.y, rad, 1.0f / w, maxD * maxD, r.amp * rise * fade * react, r.ringMix, c};
+    }
+  }
+
+  const orion::Role role = engine.room.role();
+  const float fixtureScale = role == orion::Role::Stage ? 0.72f : (role == orion::Role::Edge ? 0.88f : (role == orion::Role::Band ? 0.92f : 1.0f));
+  const unsigned len = SEGLEN, start = SEGMENT.start;
+  const uint32_t frame = SEGENV.call;
+  const float bgScale = 0.75f + 2.5f * baseGlow;
+
+  for (unsigned i = 0; i < len; i++) {
+    const orion::Led& led = engine.room.at(start + i);
+    const float rx = led.x - 4.575f;
+    const float ry = led.y - 6.87f;
+    Rgbw col = {0, 0, 0, 0};
+
+    if (effect == 0) {
+      // 0: Spatial Prism (reversed: highs at TV wall, vocals across living ceiling, bass in hall)
+      float u;
+      if (role == orion::Role::Stage) {
+        u = clamp01(led.r * (0.22f / 0.95f));
+      } else {
+        u = clamp01(0.06f + 0.94f * powf(led.rn, 0.88f));
+      }
+      const float bpos = (1.0f - u) * 11.0f + prismSway;
+      int k0 = (int)floorf(bpos) - 2;
+      int k1 = k0 + 5;
+      if (k0 < 0) k0 = 0;
+      if (k1 > kBands - 1) k1 = kBands - 1;
+      float wSum = 0.0f;
+      float eLocal = 0.0f;
+      for (int k = k0; k <= k1; k++) {
+        const float d = ((float)k - bpos) * (1.0f / 1.15f);
+        const float wk = fastGauss(d * d);
+        if (wk <= 0.0f) continue;
+        wSum += wk;
+        const float lvl = baseGlow + (1.0f - baseGlow) * activeBands[k];
+        col = col + prismCols[k] * (wk * lvl);
+        eLocal += wk * activeBands[k];
+      }
+      if (wSum > 1e-5f) {
+        const float invW = 1.0f / wSum;
+        col = col * invW;
+        eLocal *= invW;
+        const float lift = eLocal * eLocal;
+        col.r += 0.05f * lift;
+        col.g += 0.015f * lift;
+        col.w += 0.025f * lift * eLocal;
+      }
+    } else if (effect == 1) {
+      // 1: Kinetic Arcs (two opposing feathered beams with momentum + expanding TV bar)
+      if (role == orion::Role::Stage) {
+        const float d = clamp01(led.r * (1.0f / 0.92f));
+        const float spanA = 0.22f + 0.68f * visBass;
+        const float da = fmaxf(0.0f, d - spanA * 0.45f) / (0.24f + 0.22f * visBass);
+        const float barA = fastGauss(da * da);
+        const float db = d / (0.32f + 0.40f * visMid);
+        const float barB = fastGauss(db * db);
+        col = pal.bg * (1.15f * bgScale)
+            + pal.c2 * (barA * (0.22f + 0.68f * visBass * react))
+            + pal.c1 * (barB * (0.12f + 0.42f * visMid * react))
+            + pal.pearl * (barA * barB * tipGain * 0.65f);
+      } else {
+        const float perTurn = fmaxf(5.0f, 6.283185f * sqrtf(rx * rx + ry * ry));
+        const float phase = role == orion::Role::Edge ? (-0.07f * effDir) : (role == orion::Role::Band ? 0.04f * effDir : 0.0f);
+        const float posA = musicState.orbitPos + phase;
+        const float posB = posA + 0.5f;
+
+        auto evalArc = [&](float pos, float invH, float invT, float& tipOut) -> float {
+          float dt = led.a - pos;
+          dt -= floorf(dt + 0.5f);
+          const float dm = dt * effDir * perTurn;
+          const float x = dm >= 0.0f ? (dm * invH) : (dm * invT);
+          const float dtTip = (dm - 0.10f) * (invH * 1.5f);
+          tipOut = fastGauss(dtTip * dtTip);
+          return fastGauss(x * x);
+        };
+        float tipA = 0.0f, tipB = 0.0f;
+        const float bodyA = evalArc(posA, invHeadA, invTailA, tipA);
+        const float bodyB = evalArc(posB, invHeadB, invTailB, tipB);
+        col = pal.bg * bgScale
+            + pal.c1 * (bodyA * gainA)
+            + pal.c2 * (bodyB * gainB)
+            + pal.pearl * ((tipA + 0.7f * tipB) * tipGain);
+      }
+      // Soft knee tone-map
+      col.r /= (1.0f + 0.28f * col.r);
+      col.g /= (1.0f + 0.28f * col.g);
+      col.b /= (1.0f + 0.28f * col.b);
+      col.w /= (1.0f + 0.28f * col.w);
+    } else if (effect == 2) {
+      // 2: Liquid Aurora (2D domain-warped Perlin silk curtains)
+      const float sx = rx * 0.42f;
+      const float sy = ry * 0.52f;
+      const float wx = orion_fire::perlin2d(sx + tFlow * 0.45f, sy - tFlow * 0.30f);
+      const float wy = orion_fire::perlin2d(sx - tFlow * 0.32f + 5.2f, sy + tFlow * 0.48f + 1.3f);
+      const float q1 = orion_fire::perlin2d(sx * 1.15f + warpAmp * wx + tFlow * 0.22f, sy * 1.15f + warpAmp * wy - tFlow * 0.18f);
+      const float q2 = orion_fire::perlin2d(sx * 1.65f - 0.85f * wy - tFlow * 0.35f + 11.7f, sy * 1.65f + 0.85f * wx + tFlow * 0.28f + 3.4f);
+
+      const float curtain = clamp01(0.50f + 0.85f * q1 + 0.35f * q2);
+      const float veil = smoothstep(0.30f, 0.96f, 1.0f - fabsf(q1 * 1.55f));
+      const float crest = smoothstep(0.45f, 0.92f, curtain) * veil;
+      const float ridge = smoothstep(0.68f, 0.96f, veil);
+
+      col = pal.bg * (bgScale * (0.75f + 0.35f * visBass))
+          + pal.c1 * (smoothstep(0.18f, 0.85f, curtain) * aurBassG)
+          + pal.c2 * (veil * (0.45f * aurBassG + 0.55f * aurMidG))
+          + pal.c3 * (crest * aurMidG)
+          + pal.pearl * (ridge * aurAirG);
+      col.r /= (1.0f + 0.32f * col.r);
+      col.g /= (1.0f + 0.32f * col.g);
+      col.b /= (1.0f + 0.32f * col.b);
+      col.w /= (1.0f + 0.32f * col.w);
+    } else {
+      // 3: Bioluminescent Ripples (2D expanding water-light blooms from synchronized musical onsets)
+      const float waterWave = 0.85f + 0.15f * sinf(0.65f * rx - 0.50f * ry + tSway * 0.45f);
+      col = pal.bg * (waterWave * bgScale * (0.85f + 0.45f * visBass));
+      for (int r = 0; r < activeCount; r++) {
+        const ActiveRip& ar = activeRips[r];
+        const float dx = rx - ar.x;
+        const float dy = ry - ar.y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 > ar.maxDist2) continue;
+        const float dist = sqrtf(d2);
+        const float dr = (dist - ar.rad) * ar.invW;
+        const float ring = fastGauss(dr * dr);
+        const float dc = dist * ar.invW * 0.86f;
+        const float core = fastGauss(dc * dc) * (1.0f - ar.ringMix);
+        const float bloom = (ring * ar.ringMix + core) * ar.gain;
+        if (bloom > 0.001f) col = col + ar.col * bloom;
+      }
+      col.r /= (1.0f + 0.30f * col.r);
+      col.g /= (1.0f + 0.30f * col.g);
+      col.b /= (1.0f + 0.30f * col.b);
+      col.w /= (1.0f + 0.30f * col.w);
+    }
+
+    // 60 fps ordered temporal dithering + exact SK6812 linear->gamma pre-compensation
+    const uint32_t base = (start + i) * 97u + frame * 181u;
+    const float chans[4] = {col.r, col.g, col.b, col.w};
+    uint8_t out[4] = {0, 0, 0, 0};
+    for (int ch = 0; ch < 4; ch++) {
+      const float val = clamp01(chans[ch] * fixtureScale) * 255.0f;
+      uint8_t lin = 0;
+      if (val >= 0.45f) {
+        int lo = (int)val;
+        const float frac = val - (float)lo;
+        const float thresh = (float)((base + (uint32_t)(ch * 53)) & 0xFFu) * (1.0f / 256.0f);
+        if (frac > thresh && lo < 255) lo++;
+        lin = lo > 255 ? 255 : (uint8_t)lo;
+      }
+      out[ch] = orion_fire::linearToGamma(lin);
+    }
+    SEGMENT.setPixelColor(i, RGBW32(out[0], out[1], out[2], out[3]));
+  }
+  engine.frameUs += micros() - t0;
+}
+static const char _data_FX_MODE_ORION_MUSIC[] PROGMEM = "Orion Music@Speed,Intensity,Effect,Palette,Glow;;;;sx=128,ix=210,c1=0,c2=0,c3=4";
+
 class OrionUsermod : public Usermod {
   struct Subscriber {
     IPAddress ip;
@@ -510,6 +768,8 @@ class OrionUsermod : public Usermod {
   bool routed = false;
   bool conductorRole = false;                          // AudioReactive sync mode is send
   orion::Conductor* conductor = nullptr;
+  orion_music::MicAnalyzer micAnalyzer;
+  uint32_t lastMicMs = 0;
   uint32_t lastFrameId = 0;
   orion::Frame lastFrame = {};
 
@@ -548,6 +808,16 @@ class OrionUsermod : public Usermod {
     if (!stepped) return;
     const orion::Score& s = engine.last;
     engine.player.acceptOwn(s);
+    // Mic fallback for Orion Music when the digital music hub is silent.
+    orion_music::Packet mpkt = {};
+    bool sendMusic = false;
+    if (!musicState.hubActive(now)) {
+      const float dt = lastMicMs ? fminf((float)(now - lastMicMs) * 0.001f, 0.1f) : 0.023f;
+      lastMicMs = now;
+      mpkt = micAnalyzer.step(lastFrame.raw, lastFrame.volume, now, dt);
+      musicState.accept(mpkt, now);
+      sendMusic = true;
+    }
     if (!udpOpen) return;
     uint8_t buf[orion::kMaxPacket];
     const size_t n = orion::encode(s, buf, sizeof buf);
@@ -556,9 +826,14 @@ class OrionUsermod : public Usermod {
       if (elapsed(now, sub.lastJoin) > (int32_t)orion::kSubscriberExpiryMs) { sub.used = false; continue; }
       if (udp.beginPacket(sub.ip, sub.port)) {
         udp.write(buf, n);
-        if (udp.endPacket()) { sent++; continue; }
+        if (udp.endPacket()) { sent++; } else { sendFailures++; }
+      } else {
+        sendFailures++;
       }
-      sendFailures++;
+      if (sendMusic && udp.beginPacket(sub.ip, sub.port)) {
+        udp.write((const uint8_t*)&mpkt, sizeof(mpkt));
+        udp.endPacket();
+      }
     }
   }
 
@@ -613,6 +888,12 @@ class OrionUsermod : public Usermod {
       const uint16_t port = udp.remotePort();
       if (len > (int)sizeof buf) { udp.flush(); continue; }
       udp.read(buf, sizeof buf);
+      if (orion_music::isPacket(buf, (size_t)len)) {
+        orion_music::Packet mpkt;
+        memcpy(&mpkt, buf, sizeof(mpkt));
+        musicState.accept(mpkt, now);
+        continue;
+      }
       switch (orion::classify(buf, len)) {
         case orion::Packet::Score:
           if (!conductor) follow(buf, len, now);
@@ -705,18 +986,24 @@ class OrionUsermod : public Usermod {
       out->print("],");
     }
     out->printf("\"stepUs\":{\"last\":%u,\"avg\":%.0f,\"max\":%u},\"renderUs\":{\"last\":%u,\"avg\":%.0f,\"max\":%u},"
-                "\"loopMaxMs\":%u}",
+                "\"loopMaxMs\":%u,\"music\":{\"hub\":%s,\"playing\":%s,\"ageMs\":%d}}",
                 engine.stepUs.last, engine.stepUs.avg, engine.stepUs.max, engine.renderUs.last,
-                engine.renderUs.avg, engine.renderUs.max, loopMax);
+                engine.renderUs.avg, engine.renderUs.max, loopMax,
+                musicState.hubActive(now) ? "true" : "false",
+                musicState.playing ? "true" : "false",
+                musicState.hasPkt ? (int)(uint32_t)(now - musicState.lastPktMs) : -1);
     request->send(out);
     engine.stepUs.max = engine.renderUs.max = loopMax = 0;
   }
 
  public:
   void setup() override {
+    musicState.init();
+    musicInited = true;
     strip.addEffect(255, &mode_orion_aurora, _data_FX_MODE_ORION_AURORA);
     strip.addEffect(255, &mode_orion_party, _data_FX_MODE_ORION_PARTY);
     strip.addEffect(255, &mode_orion_fireplace, _data_FX_MODE_ORION_FIREPLACE);
+    strip.addEffect(255, &mode_orion_music, _data_FX_MODE_ORION_MUSIC);
     loadRoom();
   }
 
