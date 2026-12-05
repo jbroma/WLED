@@ -343,6 +343,7 @@ struct State {
   float visBass, visMid, visAir;
   bool playing;
   bool fromHub;
+  uint8_t audioMode;    // 0 = Auto (hub + mic fallback), 1 = Digital only (no mic), 2 = Force mic
   uint32_t lastPktMs;
   uint32_t lastHubMs;
   uint16_t lastSeq;
@@ -438,13 +439,25 @@ struct State {
     return fromHub;
   }
 
+  void setAudioMode(uint8_t mode) {
+    if (audioMode == mode) return;
+    audioMode = mode;
+    if (mode == 1 && !fromHub) playing = false;
+    if (mode == 2 && fromHub) {
+      fromHub = false;
+      playing = false;
+    }
+  }
+
   void accept(const Packet& pkt, uint32_t nowMs) {
     const bool isHub = (pkt.flags & 2) != 0;
+    if (audioMode == 1 && !isHub) return;  // Digital only: ignore mic packets
+    if (audioMode == 2 && isHub) return;   // Force mic: ignore hub packets
     if (isHub) {
       fromHub = true;
       lastHubMs = nowMs;
-    } else if (hubActive(nowMs)) {
-      return;  // hub takes priority while active
+    } else if (audioMode == 0 && hubActive(nowMs)) {
+      return;  // hub takes priority while active in Auto mode
     }
     const bool dup = hasPkt && pkt.seq == lastSeq;
     lastSeq = pkt.seq;

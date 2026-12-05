@@ -512,6 +512,8 @@ static void mode_orion_music(void) {
   }
   const uint32_t t0 = micros();
   const Ms nowMs = millis();
+  const uint8_t desiredAudioMode = SEGMENT.check2 ? 2 : (SEGMENT.check1 ? 1 : 0);
+  musicState.setAudioMode(desiredAudioMode);
   const float speedSlider = (float)SEGMENT.speed * (1.0f / 255.0f);
   const float intensitySlider = (float)SEGMENT.intensity * (1.0f / 255.0f);
   if (musicFrameFor != strip.now) {
@@ -763,7 +765,7 @@ static void mode_orion_music(void) {
   }
   engine.frameUs += micros() - t0;
 }
-static const char _data_FX_MODE_ORION_MUSIC[] PROGMEM = "Orion Music@Speed,Intensity,Effect,Palette,Glow;;;;sx=128,ix=210,c1=0,c2=0,c3=4";
+static const char _data_FX_MODE_ORION_MUSIC[] PROGMEM = "Orion Music@Speed,Intensity,Effect,Palette,Glow,No mic,Force mic;;;;sx=128,ix=210,c1=0,c2=0,c3=4";
 
 class OrionUsermod : public Usermod {
   struct Subscriber {
@@ -816,10 +818,11 @@ class OrionUsermod : public Usermod {
     if (!stepped) return;
     const orion::Score& s = engine.last;
     engine.player.acceptOwn(s);
-    // Mic fallback for Orion Music when the digital music hub is silent.
+    // Mic fallback (Auto when hub is silent) or forced mic (audioMode == 2).
     orion_music::Packet mpkt = {};
     bool sendMusic = false;
-    if (!musicState.hubActive(now)) {
+    const bool allowMic = (musicState.audioMode == 2) || (musicState.audioMode == 0 && !musicState.hubActive(now));
+    if (allowMic) {
       const float dt = lastMicMs ? fminf((float)(now - lastMicMs) * 0.001f, 0.1f) : 0.023f;
       lastMicMs = now;
       mpkt = micAnalyzer.step(lastFrame.raw, lastFrame.volume, now, dt);
@@ -994,11 +997,12 @@ class OrionUsermod : public Usermod {
       out->print("],");
     }
     out->printf("\"stepUs\":{\"last\":%u,\"avg\":%.0f,\"max\":%u},\"renderUs\":{\"last\":%u,\"avg\":%.0f,\"max\":%u},"
-                "\"loopMaxMs\":%u,\"music\":{\"hub\":%s,\"playing\":%s,\"ageMs\":%d,\"bass\":%d,\"mid\":%d,\"air\":%d}}",
+                "\"loopMaxMs\":%u,\"music\":{\"hub\":%s,\"playing\":%s,\"audioMode\":%u,\"ageMs\":%d,\"bass\":%d,\"mid\":%d,\"air\":%d}}",
                 engine.stepUs.last, engine.stepUs.avg, engine.stepUs.max, engine.renderUs.last,
                 engine.renderUs.avg, engine.renderUs.max, loopMax,
                 musicState.hubActive(now) ? "true" : "false",
                 musicState.playing ? "true" : "false",
+                (unsigned)musicState.audioMode,
                 musicState.hasPkt ? (int)(int32_t)(now - musicState.lastPktMs) : -1,
                 (int)(musicState.visBass * 100.0f + 0.5f),
                 (int)(musicState.visMid * 100.0f + 0.5f),
